@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+ Deriv Dbot XML: 50% Risk Compounding Growth Plan
+ Created for: $10 -> $10,000 aggressive plan (50% risk per session)
+ Notes:
+  - Replace placeholder values where noted.
+  - This XML follows a readable block structure mirroring Deriv Bot Builder logic.
+  - If your Dbot importer requires a different schema, paste the inner <strategy> content into the Dbot visual editor and re-map blocks.
+-->
+<deriv_dbot version="1.0">
+  <meta>
+    <name>50pct_Growth_V25_1s</name>
+    <description>Aggressive 50% risk per session growth bot. Market: Volatility 25 (1s). Two sessions/day (08:45, 18:45 Botswana). Max runs per session: 15. Martingale multiplier: 2. Stop on 3 consecutive losses or 50% profit reached.</description>
+    <author>Assistant</author>
+    <created>2025-08-10</created>
+  </meta>
+
+  <!-- Global variables (set in 'run once at start') -->
+  <variables>
+    <!-- User should keep balanceTracking OFF if using Deriv account -> we will calculate stakes externally -->
+    <variable name="AccountBalance" type="float">10.00</variable> <!-- Set starting balance here -->
+    <variable name="RiskPctPerSession" type="float">50</variable> <!-- percent -->
+    <variable name="MaxRunsPerSession" type="int">15</variable>
+    <variable name="MaxConsecLosses" type="int">3</variable>
+    <variable name="MartingaleMultiplier" type="float">2</variable>
+    <variable name="PredictionOver" type="int">1</variable>
+    <variable name="PredictionUnder" type="int">8</variable>
+    <variable name="MarketSymbol" type="string">volatility_25_1s</variable>
+    <variable name="ContractType" type="string">OVER</variable>
+    <variable name="Ticks" type="int">1</variable>
+
+    <!-- Runtime tracking -->
+    <variable name="SessionRuns" type="int">0</variable>
+    <variable name="ConsecLosses" type="int">0</variable>
+    <variable name="SessionProfit" type="float">0.0</variable>
+    <variable name="CurrentStake" type="float">0.0</variable>
+    <variable name="TargetProfitAmount" type="float">0.0</variable>
+  </variables>
+
+  <schedule>
+    <!-- These are human-readable schedule markers. Some Dbot editors allow scheduling; otherwise you must run the bot manually at these times. -->
+    <session name="Morning">
+      <timezone>Africa/Gaborone</timezone>
+      <start>08:45</start>
+      <duration_minutes>25</duration_minutes>
+      <enabled>true</enabled>
+    </session>
+    <session name="Evening">
+      <timezone>Africa/Gaborone</timezone>
+      <start>18:45</start>
+      <duration_minutes>25</duration_minutes>
+      <enabled>true</enabled>
+    </session>
+    <session name="FridayOnlyMorning">
+      <weekday>Friday</weekday>
+      <enabled>true</enabled>
+    </session>
+    <session name="SundayDisabled">
+      <weekday>Sunday</weekday>
+      <enabled>false</enabled>
+    </session>
+  </schedule>
+
+  <run_once_at_start>
+    <print>Starting 50% growth bot - set AccountBalance to your real starting balance before running.</print>
+    <!-- Compute stake & target for session based on AccountBalance and RiskPctPerSession -->
+    <compute>
+      <![CDATA[
+        # pseudo-calculation block for editors that accept JS/Python-like compute
+        # Stake = round(AccountBalance * RiskPctPerSession / 100, 2)
+        # TargetProfitAmount = round(AccountBalance * RiskPctPerSession / 100, 2)
+      ]]>
+    </compute>
+  </run_once_at_start>
+
+  <!-- Main session logic: run when the session starts -->
+  <session_logic>
+    <!-- Reset session counters -->
+    <set var="SessionRuns" value="0"/>
+    <set var="ConsecLosses" value="0"/>
+    <set var="SessionProfit" value="0.0"/>
+
+    <!-- Calculate initial stake and target for the session -->
+    <action name="CalculateStakeAndTarget">
+      <description>InitialStake = AccountBalance * (RiskPctPerSession/100)</description>
+      <set var="CurrentStake">${{round(AccountBalance * (RiskPctPerSession/100),2)}}</set>
+      <set var="TargetProfitAmount">${{round(AccountBalance * (RiskPctPerSession/100),2)}}</set>
+    </action>
+
+    <!-- Trading loop -->
+    <loop until="SessionRuns &gt;= MaxRunsPerSession OR SessionProfit &gt;= TargetProfitAmount OR ConsecLosses &gt;= MaxConsecLosses">
+
+      <!-- Place contract -->
+      <place_contract>
+        <market>${MarketSymbol}</market>
+        <contract>
+          <type>${ContractType}</type>
+          <ticker>Digits</ticker>
+          <prediction>${PredictionOver}</prediction>
+          <duration>
+            <ticks>${Ticks}</ticks>
+          </duration>
+          <stake>${CurrentStake}</stake>
+        </contract>
+      </place_contract>
+
+      <!-- Check result -->
+      <on_result>
+        <if condition="result == 'win'">
+          <then>
+            <set var="SessionProfit">${{SessionProfit + (CurrentStake * 0.9)}}</set> <!-- approximate payout; adjust to your account's payout ratio -->
+            <set var="AccountBalance">${{AccountBalance + (CurrentStake * 0.9)}}</set>
+            <set var="SessionRuns">${{SessionRuns + 1}}</set>
+            <set var="ConsecLosses" value="0"/>
+            <!-- after a win reduce stake back to base stake for next trade or re-calc based on new balance -->
+            <set var="CurrentStake">${{round(AccountBalance * (RiskPctPerSession/100),2)}}</set>
+            <notify type="success">Trade Won — updated balance: ${{AccountBalance}} — session profit: ${{SessionProfit}}</notify>
+          </then>
+        </if>
+
+        <if condition="result == 'loss'">
+          <then>
+            <set var="SessionProfit">${{SessionProfit - CurrentStake}}</set>
+            <set var="AccountBalance">${{AccountBalance - CurrentStake}}</set>
+            <set var="SessionRuns">${{SessionRuns + 1}}</set>
+            <set var="ConsecLosses">${{ConsecLosses + 1}}</set>
+
+            <!-- Apply martingale for the next stake -->
+            <set var="CurrentStake">${{round(CurrentStake * MartingaleMultiplier,2)}}</set>
+
+            <notify type="error">Trade Lost — applied martingale. New stake: ${{CurrentStake}}. ConsecLosses: ${{ConsecLosses}}</notify>
+          </then>
+        </if>
+
+        <if condition="result == 'invalid'">
+          <then>
+            <notify type="warning">Contract invalid. Skipping and not counting run.</notify>
+          </then>
+        </if>
+      </on_result>
+
+    </loop>
+
+    <!-- End of session summary -->
+    <print>Session ended. Runs: ${SessionRuns}, SessionProfit: ${SessionProfit}, AccountBalance: ${AccountBalance}</print>
+
+    <if condition="SessionProfit &gt;= TargetProfitAmount">
+      <then>
+        <notify type="success">TARGET ACHIEVED — Session profit reached target.</notify>
+      </then>
+      <else>
+        <notify type="info">Session ended without reaching target. Review results and pause before next session.</notify>
+      </else>
+    </if>
+
+  </session_logic>
+
+  <!-- Safety checks (can be run between trades) -->
+  <safety>
+    <check name="DerivMaintenance">
+      <description>Stop if Deriv reports maintenance / connectivity issues.</description>
+      <action>abort_session</action>
+    </check>
+    <check name="LowBalance">
+      <description>If AccountBalance < minimum stake, stop all trading.</description>
+      <action>abort_all</action>
+    </check>
+  </safety>
+
+  <!-- Export note: some visual editors require block-level JSON. If your editor rejects this XML, open a new bot and recreate blocks following the comments inside. -->
+</deriv_dbot>
